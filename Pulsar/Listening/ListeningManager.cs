@@ -100,7 +100,8 @@ public class ListeningManager : IAsyncDisposable
 
     private sealed record PlaybackTarget(ulong SourceId, long CursorEpoch, string Path);
 
-    private sealed record PublishedState(IReadOnlyList<PairView> View, bool AutoPlay, bool HasPin);
+    private sealed record PublishedState(
+        IReadOnlyList<PairView> View, bool AutoPlay, bool HasPin, float MasterVolume, bool MasterMuted);
 
     private readonly Dictionary<ulong, PairState> pairs = [];
 
@@ -162,6 +163,9 @@ public class ListeningManager : IAsyncDisposable
     /// <summary>Whether anyone is pinned.</summary>
     public bool HasPin => published.HasPin;
 
+    public float MasterVolume => published.MasterVolume;
+    public bool MasterMuted => published.MasterMuted;
+
     private readonly Task messageLoop;
     private readonly CancellationTokenSource asyncCts = new();
 
@@ -179,7 +183,7 @@ public class ListeningManager : IAsyncDisposable
         this.masterVolume = masterVolume;
         preferredVolumes = savedPairVolumes is null ? [] : new Dictionary<string, float>(savedPairVolumes);
         this.autoPlay = autoPlay;
-        published = new PublishedState([], autoPlay, false);
+        published = new PublishedState([], autoPlay, false, this.masterVolume, false);
         engineSession.OnPlaybackEnded += OnPlaybackEnded;
         engineSession.OnObserved += OnEngineObserved;
         engineSession.OnReconnected += OnSessionReconnected;
@@ -251,7 +255,7 @@ public class ListeningManager : IAsyncDisposable
                                   p.Authorities.Names));
         }
 
-        published = new PublishedState(list, autoPlay, pinnedName is not null);
+        published = new PublishedState(list, autoPlay, pinnedName is not null, masterVolume, masterMuted);
     }
 
     private void OnPlaybackEnded(EngineSessionEnded ended) => Post(new PlaybackEndedMessage(ended));

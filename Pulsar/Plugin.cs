@@ -34,6 +34,9 @@ public sealed class Plugin : IAsyncDalamudPlugin
     [PluginService]
     internal static IGameConfig GameConfig { get; private set; } = null!;
 
+    [PluginService]
+    internal static ITextureProvider TextureProvider { get; private set; } = null!;
+
     // These three have internal setters (not private): Pulsar.Tests installs fakes for them.
     [PluginService]
     internal static IPluginLog Log { get; set; } = null!;
@@ -47,6 +50,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
     private const string CommandName = "/pulsar";
 
     public Configuration Configuration { get; init; }
+    internal MonitorVolume Monitor { get; }
 
     public ListeningManager? Listening { get; private set; }
     public BroadcastManager? Broadcast { get; private set; }
@@ -73,8 +77,12 @@ public sealed class Plugin : IAsyncDalamudPlugin
     {
         Configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
 
+        Monitor = new MonitorVolume(Configuration);
+
         MainWindow = new MainWindow(this);
         WindowSystem.AddWindow(MainWindow);
+        WindowSystem.AddWindow(new ListeningBar(this, MainWindow.Theme));
+        WindowSystem.AddWindow(new BroadcastBar(this, MainWindow.Theme));
 
         PluginInterface.UiBuilder.DisableGposeUiHide = true;
         PluginInterface.UiBuilder.DisableCutsceneUiHide = true;
@@ -211,4 +219,6 @@ public sealed class Plugin : IAsyncDalamudPlugin
     }
 
     public void ToggleMainUi() => MainWindow.Toggle();
+
+    internal void ToggleMainUi(MainTab tab) => MainWindow.Toggle(tab);
 }

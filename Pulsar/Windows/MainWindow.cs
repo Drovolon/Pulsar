@@ -12,18 +12,41 @@ using Dalamud.Interface.Windowing;
 
 namespace Pulsar.Windows;
 
+internal enum MainTab
+{
+    Listening,
+    Broadcast,
+}
+
 public class MainWindow : Window, IDisposable
 {
     private readonly Plugin plugin;
 
     private readonly FileDialogManager fileDialogManager;
 
-    private readonly UiTheme theme;
-
     private readonly ListeningTab listeningTab;
     private readonly BroadcastTab broadcastTab;
     private readonly ConfigTab configTab;
     private readonly DebugTab debugTab;
+
+    private MainTab? pendingTab; // will switch to this on next draw
+    private MainTab? currentTab; // tab drawn last frame
+
+    internal UiTheme Theme { get; }
+
+    /// <summary>Closes the window if it's already showing this tab; otherwise opens it there.</summary>
+    internal void Toggle(MainTab tab)
+    {
+        if (IsOpen && currentTab == tab)
+        {
+            IsOpen = false;
+            return;
+        }
+
+        pendingTab = tab;
+        IsOpen = true;
+        BringToFront();
+    }
 
     public MainWindow(Plugin plugin) : base(GetWindowName(),
                                             ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse)
@@ -38,11 +61,11 @@ public class MainWindow : Window, IDisposable
 
         this.plugin = plugin;
         fileDialogManager = new FileDialogManager();
-        theme = new UiTheme(Plugin.PluginInterface);
+        Theme = new UiTheme(Plugin.PluginInterface);
 
-        listeningTab = new ListeningTab(plugin, theme);
-        broadcastTab = new BroadcastTab(plugin, fileDialogManager, theme);
-        configTab = new ConfigTab(plugin, fileDialogManager, theme);
+        listeningTab = new ListeningTab(plugin, Theme);
+        broadcastTab = new BroadcastTab(plugin, fileDialogManager, Theme);
+        configTab = new ConfigTab(plugin, fileDialogManager, Theme);
         debugTab = new DebugTab(plugin, fileDialogManager);
     }
 
@@ -97,10 +120,10 @@ public class MainWindow : Window, IDisposable
     {
         fileDialogManager.Reset();
         configTab.Dispose();
-        theme.Dispose();
+        Theme.Dispose();
     }
 
-    public Task WaitFontsReadyAsync(CancellationToken ct) => theme.WaitFontsReadyAsync(ct);
+    public Task WaitFontsReadyAsync(CancellationToken ct) => Theme.WaitFontsReadyAsync(ct);
 
     public override void Draw()
     {
@@ -108,26 +131,31 @@ public class MainWindow : Window, IDisposable
         {
             if (tabs)
             {
-                DrawTab($"{FontAwesomeIcon.Headphones.ToIconString()}Listening##listening", listeningTab.Draw);
-                DrawTab($"{FontAwesomeIcon.BroadcastTower.ToIconString()}Broadcast##broadcast", broadcastTab.Draw);
+                DrawTab($"{FontAwesomeIcon.Headphones.ToIconString()}Listening##listening", listeningTab.Draw,
+                        MainTab.Listening);
+                DrawTab($"{FontAwesomeIcon.BroadcastTower.ToIconString()}Broadcast##broadcast", broadcastTab.Draw,
+                        MainTab.Broadcast);
                 DrawTab($"{FontAwesomeIcon.Cog.ToIconString()}Config##config", configTab.Draw);
                 if (plugin.Configuration.DebugMode)
                     DrawTab($"{FontAwesomeIcon.Wrench.ToIconString()}Debug##debug", debugTab.Draw);
             }
         }
 
+        pendingTab = null;
         fileDialogManager.Draw();
     }
 
-    private void DrawTab(string label, Action draw)
+    private void DrawTab(string label, Action draw, MainTab? tab = null)
     {
+        var flags = tab is not null && tab == pendingTab ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None;
         bool open;
-        using (theme.IconTextFont.Push())
+        using (Theme.IconTextFont.Push())
         {
-            open = ImGui.BeginTabItem(label);
+            open = ImGui.BeginTabItem(label, flags);
         }
 
         if (!open) return;
+        currentTab = tab;
         try
         {
             draw();

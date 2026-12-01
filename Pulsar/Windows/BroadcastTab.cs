@@ -22,14 +22,12 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
     private static readonly string[] ModeLabels =
         ["Play a folder", "Play files from a Penumbra mod", "Local player (Foobar2000 or DeaDBeeF via beefweb API)"];
 
+    // Indexed by BroadcastBarMode.
+    private static readonly string[] BarModeLabels = ["While broadcasting", "Always", "Never"];
+
     private BroadcastMode mode = plugin.Configuration.BroadcastMode;
 
-    private float volume = plugin.Configuration.MonitorVolume;
-    private bool broadcastMuted;
-    private bool seeking;
-    private float? pendingSeek;
-    private float seekValue;
-    private LocalSource? lastPlayer;
+    private readonly SeekDrag seek = new();
     private int lastScrolledIndex = -1;
     private int selectedLibraryIndex = -1;
     private QueueEntryId? selectedQueueId;
@@ -49,6 +47,14 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
 
     public void Draw()
     {
+        var barMode = plugin.Configuration.BroadcastBarVisibility;
+        if (!Enum.IsDefined(barMode)) barMode = BroadcastBarMode.WhileBroadcasting;
+        if (UiUtil.LabeledCombo("Show control bar:", "##showbar", BarModeLabels, (int)barMode) is { } picked)
+        {
+            plugin.Configuration.BroadcastBarVisibility = (BroadcastBarMode)picked;
+            plugin.Configuration.Save();
+        }
+
         UiUtil.SectionHeader(theme, "SOURCE");
 
         ImGui.SetNextItemWidth(-1f);
@@ -114,7 +120,17 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
 
         ImGui.SameLine();
         var status = broadcast?.BroadcastStatus;
-        var text = status switch
+        ImGui.TextDisabled(StatusText(status));
+        if (status is { Phase: BroadcastPhase.Failed })
+        {
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Retry##broadcast-handoff"))
+                broadcast?.RetryHandoff();
+        }
+    }
+
+    internal static string StatusText(BroadcastStatusView? status) =>
+        status switch
         {
             null => "Not ready.",
             { Phase: BroadcastPhase.OffAir } => "Not currently broadcasting",
@@ -130,14 +146,6 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
             { Phase: BroadcastPhase.Starting, LiveProvider: null } => $"Starting... (make sure you're playing something below)",
             _ => $"Enabling...",
         };
-        ImGui.TextDisabled(text);
-        if (status is { Phase: BroadcastPhase.Failed })
-        {
-            ImGui.SameLine();
-            if (ImGui.SmallButton("Retry##broadcast-handoff"))
-                broadcast?.RetryHandoff();
-        }
-    }
 
     private static string ProviderLabel(BroadcastProvider provider) =>
         provider == BroadcastProvider.Local ? "Pulsar queue" : "Beefweb";
@@ -355,21 +363,42 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
 
         ImGuiHelpers.ScaledDummy(2f);
 
-        var connected = plugin.Broadcast?.ActiveBeefweb?.Status.Connected ?? false;
-        using (ImRaii.Disabled(!connected))
+        if (plugin.Broadcast?.ActiveBeefweb is { } watcher)
+            DrawTransport(watcher);
+    }
+
+    internal static void DrawTransport(Watcher watcher)
+    {
+        using var disabled = ImRaii.Disabled(!watcher.Status.Connected);
+        var playing = watcher.Current is { IsPlaying: true };
+        if (UiUtil.IconButton("bwplay", playing ? FontAwesomeIcon.Pause : FontAwesomeIcon.Play,
+                              playing ? "Pause" : "Play"))
+            watcher.TogglePlay();
+        ImGui.SameLine();
+        if (UiUtil.IconButton("bwstop", FontAwesomeIcon.Stop, "Stop")) watcher.StopPlayback();
+        ImGui.SameLine();
+        if (UiUtil.IconButton("bwprev", FontAwesomeIcon.Backward, "Previous")) watcher.Previous();
+        ImGui.SameLine();
+        if (UiUtil.IconButton("bwnext", FontAwesomeIcon.Forward, "Next")) watcher.Next();
+    }
+
+    internal static void DrawTransport(LocalSource player)
+    {
+        var playing = player.State == PlaybackState.Playing;
+        if (UiUtil.IconButton("playpause", playing ? FontAwesomeIcon.Pause : FontAwesomeIcon.Play,
+                              playing ? "Pause" : player.State == PlaybackState.Paused ? "Resume" : "Play"))
         {
-            var playing = snap is { IsPlaying: true };
-            if (UiUtil.IconButton("bwplay", playing ? FontAwesomeIcon.Pause : FontAwesomeIcon.Play,
-                                  playing ? "Pause" : "Play"))
-                plugin.Broadcast?.ActiveBeefweb?.TogglePlay();
-            ImGui.SameLine();
-            if (UiUtil.IconButton("bwstop", FontAwesomeIcon.Stop, "Stop")) plugin.Broadcast?.ActiveBeefweb?.StopPlayback();
-            ImGui.SameLine();
-            if (UiUtil.IconButton("bwprev", FontAwesomeIcon.Backward, "Previous"))
-                plugin.Broadcast?.ActiveBeefweb?.Previous();
-            ImGui.SameLine();
-            if (UiUtil.IconButton("bwnext", FontAwesomeIcon.Forward, "Next")) plugin.Broadcast?.ActiveBeefweb?.Next();
+            if (playing) player.Pause();
+            else if (player.State == PlaybackState.Paused) player.Resume();
+            else player.Play();
         }
+
+        ImGui.SameLine();
+        if (UiUtil.IconButton("stop", FontAwesomeIcon.Stop, "Stop")) player.Stop();
+        ImGui.SameLine();
+        if (UiUtil.IconButton("prev", FontAwesomeIcon.Backward, "Previous")) player.Prev();
+        ImGui.SameLine();
+        if (UiUtil.IconButton("next", FontAwesomeIcon.Forward, "Next")) player.Next();
     }
 
     private void DrawNowPlaying(SourceSnapshot? snap)
@@ -398,11 +427,7 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
     {
         var player = plugin.Broadcast?.ActiveLocalSource;
 
-        if (player is not null && !ReferenceEquals(player, lastPlayer))
-        {
-            player.Volume(broadcastMuted ? 0f : volume);
-            lastPlayer = player;
-        }
+        plugin.Monitor.Sync(player);
 
         if (player is null)
         {
@@ -554,49 +579,26 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
 
     private void DrawControls(LocalSource player)
     {
-        var playing = player.State == PlaybackState.Playing;
-        if (UiUtil.IconButton("playpause", playing ? FontAwesomeIcon.Pause : FontAwesomeIcon.Play,
-                              playing ? "Pause" : player.State == PlaybackState.Paused ? "Resume" : "Play"))
-        {
-            if (playing) player.Pause();
-            else if (player.State == PlaybackState.Paused) player.Resume();
-            else player.Play();
-        }
+        DrawTransport(player);
+        ImGui.SameLine();
+        DrawMonitorVolume(plugin.Monitor, player);
+    }
 
-        ImGui.SameLine();
-        if (UiUtil.IconButton("stop", FontAwesomeIcon.Stop, "Stop")) player.Stop();
-        ImGui.SameLine();
-        if (UiUtil.IconButton("prev", FontAwesomeIcon.Backward, "Previous")) player.Prev();
-        ImGui.SameLine();
-        if (UiUtil.IconButton("next", FontAwesomeIcon.Forward, "Next")) player.Next();
-
-        ImGui.SameLine();
-        var frameH = ImGui.GetFrameHeight();
-        var muteWidth = frameH + ImGui.GetStyle().ItemSpacing.X;
+    internal static void DrawMonitorVolume(MonitorVolume monitor, LocalSource player)
+    {
+        var muteWidth = ImGui.GetFrameHeight() + ImGui.GetStyle().ItemSpacing.X;
         var avail = ImGui.GetContentRegionAvail().X;
-        var sliderW = MathF.Max(60f * ImGuiHelpers.GlobalScale, avail - muteWidth);
-        ImGui.SetNextItemWidth(sliderW);
-        var sliderPos = UiUtil.AmplitudeToSlider(volume);
-        var changed = ImGui.SliderFloat("##bcastvol", ref sliderPos, 0f, 1f, $"{sliderPos * 100f:0}%%");
-        if (changed) volume = UiUtil.SliderToAmplitude(sliderPos);
-        var committed = ImGui.IsItemDeactivatedAfterEdit();
+        ImGui.SetNextItemWidth(MathF.Max(60f * ImGuiHelpers.GlobalScale, avail - muteWidth));
+        var sliderPos = UiUtil.AmplitudeToSlider(monitor.Volume);
+        if (ImGui.SliderFloat("##bcastvol", ref sliderPos, 0f, 1f, $"{sliderPos * 100f:0}%%"))
+            monitor.Set(player, UiUtil.SliderToAmplitude(sliderPos));
+        if (ImGui.IsItemDeactivatedAfterEdit())
+            monitor.Save();
+
         ImGui.SameLine();
-        var muteToggled = UiUtil.IconButton("bcastmute",
-                                            broadcastMuted ? FontAwesomeIcon.VolumeMute : FontAwesomeIcon.VolumeUp,
-                                            broadcastMuted ? "Unmute" : "Mute");
-
-        if (changed) player.Volume(broadcastMuted ? 0f : volume);
-        if (committed)
-        {
-            plugin.Configuration.MonitorVolume = volume;
-            plugin.Configuration.Save();
-        }
-
-        if (muteToggled)
-        {
-            broadcastMuted = !broadcastMuted;
-            player.Volume(broadcastMuted ? 0f : volume);
-        }
+        if (UiUtil.IconButton("bcastmute", monitor.Muted ? FontAwesomeIcon.VolumeMute : FontAwesomeIcon.VolumeUp,
+                              monitor.Muted ? "Unmute" : "Mute"))
+            monitor.ToggleMute(player);
     }
 
     private void DrawSeek(LocalSource player)
@@ -604,9 +606,7 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         var pos = player.Position;
         if (pos is null || pos.Total <= TimeSpan.Zero)
         {
-            seeking = false;
-            pendingSeek = null;
-            seekValue = 0f;
+            seek.Reset();
             var empty = 0f;
             using var disabled = ImRaii.Disabled();
             UiUtil.Scrubber(theme, "##seek", ref empty, 1f, false, "0:00 / 0:00");
@@ -614,23 +614,12 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
         }
 
         var total = (float)pos.Total.TotalSeconds;
-        var live = (float)pos.Current.TotalSeconds;
-        if (pendingSeek is { } target && Math.Abs(live - target) < 0.5)
-            pendingSeek = null;
-        if (!seeking && pendingSeek is null)
-            seekValue = live;
-
-        var shown = TimeSpan.FromSeconds(seeking ? seekValue : live);
+        var shown = TimeSpan.FromSeconds(seek.Track((float)pos.Current.TotalSeconds));
         var trailing = $"{UiUtil.FormatTime(shown)} / {UiUtil.FormatTime(pos.Total)}";
-        var r = UiUtil.Scrubber(theme, "##seek", ref seekValue, total, player.State == PlaybackState.Playing, trailing);
+        var r = UiUtil.Scrubber(theme, "##seek", ref seek.Value, total, player.State == PlaybackState.Playing, trailing);
 
-        if (r.Activated) seeking = true;
-        if (r.Deactivated)
-        {
-            player.Seek(TimeSpan.FromSeconds(seekValue));
-            pendingSeek = seekValue;
-            seeking = false;
-        }
+        if (seek.Apply(r) is { } target)
+            player.Seek(TimeSpan.FromSeconds(target));
     }
 
     private void DrawLibrary(LocalSource player)

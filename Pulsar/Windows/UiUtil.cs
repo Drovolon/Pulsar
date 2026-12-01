@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
@@ -76,6 +77,71 @@ internal static class UiUtil
         return new ScrubResult(activated, deactivated);
     }
 
+    // Frame-height rounded-corner box that fills left to right as the track plays, with the track name
+    // inside and an optional readout on the right. When seekable, click or drag to set value.
+    internal static ScrubResult TrackBox(
+        UiTheme theme, string id, float width, string text, string? trailing, ref float value, float max, bool playing,
+        bool seekable)
+    {
+        var scale = ImGuiHelpers.GlobalScale;
+        var size = new Vector2(MathF.Max(1f, width), ImGui.GetFrameHeight());
+        var min = ImGui.GetCursorScreenPos();
+        var end = min + size;
+
+        var activated = false;
+        var deactivated = false;
+        if (seekable)
+        {
+            ImGui.InvisibleButton(id, size);
+            activated = ImGui.IsItemActivated();
+            deactivated = ImGui.IsItemDeactivated();
+            if (ImGui.IsItemActive() && max > 0f)
+                value = Math.Clamp((ImGui.GetMousePos().X - min.X) / size.X, 0f, 1f) * max;
+        }
+        else
+            ImGui.Dummy(size); // not a button, so the window can still be dragged by it
+
+        var hovered = ImGui.IsItemHovered();
+        if (hovered && seekable) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+
+        var frac = max > 0f ? Math.Clamp(value / max, 0f, 1f) : 0f;
+        var rounding = 5f * scale;
+        var dl = ImGui.GetWindowDrawList();
+        dl.AddRectFilled(min, end, ImGui.GetColorU32(ImGuiCol.FrameBg), rounding);
+        var fillEnd = new Vector2(min.X + (size.X * frac), end.Y);
+        if (frac > 0f)
+        {
+            // Clip a full-size rounded rect, so the left corners stay round at any fill level.
+            dl.PushClipRect(min, fillEnd, true);
+            dl.AddRectFilled(min, end, ImGui.GetColorU32(theme.Accent with { W = playing ? 0.45f : 0.25f }), rounding);
+            dl.PopClipRect();
+        }
+
+        var pad = 8f * scale;
+        var textY = min.Y + ((size.Y - ImGui.GetTextLineHeight()) * 0.5f);
+        var trailingW = 0f;
+        if (!string.IsNullOrEmpty(trailing))
+        {
+            var w = ImGui.CalcTextSize(trailing).X;
+            trailingW = w + pad;
+            var trailingPos = new Vector2(end.X - pad - w, textY);
+            dl.AddText(trailingPos, ImGui.GetColorU32(ImGuiCol.TextDisabled), trailing);
+            if (fillEnd.X > trailingPos.X)
+            {
+                // Dim text is unreadable over the fill; redraw the covered part at full brightness.
+                dl.PushClipRect(min, fillEnd, true);
+                dl.AddText(trailingPos, ImGui.GetColorU32(ImGuiCol.Text), trailing);
+                dl.PopClipRect();
+            }
+        }
+
+        var shown = Ellipsize(text, size.X - (pad * 2f) - trailingW);
+        dl.AddText(new Vector2(min.X + pad, textY), ImGui.GetColorU32(ImGuiCol.Text), shown);
+        if (hovered && shown != text) ImGui.SetTooltip(text);
+
+        return new ScrubResult(activated, deactivated);
+    }
+
     private static (Vector2 Origin, float BarW, float RowH) MeterLayout(string? trailing)
     {
         var spacing = ImGui.GetStyle().ItemSpacing.X;
@@ -121,10 +187,52 @@ internal static class UiUtil
         }
     }
 
+    // "Label: [combo]" on one row. Returns the newly picked index, or null if unchanged.
+    internal static int? LabeledCombo(string label, string id, string[] options, int current)
+    {
+        int? picked = null;
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted(label);
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(200f * ImGuiHelpers.GlobalScale);
+        if (!ImGui.BeginCombo(id, options[current])) return null;
+        for (var i = 0; i < options.Length; i++)
+        {
+            var selected = i == current;
+            if (ImGui.Selectable(options[i], selected) && !selected)
+                picked = i;
+        }
+
+        ImGui.EndCombo();
+        return picked;
+    }
+
     // Icon button with a hover tooltip
     internal static bool IconButton(string id, FontAwesomeIcon icon, string tooltip)
     {
         var pressed = ImGuiComponents.IconButton(id, icon);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(tooltip);
+        return pressed;
+    }
+
+    private static readonly Lazy<string> LogoPath = new(() => Path.Combine(
+                                                                Plugin.PluginInterface.AssemblyLocation.DirectoryName!,
+                                                                "images", "icon-small.png"));
+
+    // Frame-height button showing the Pulsar logo. Falls back to an icon until the texture loads.
+    internal static bool LogoButton(string id, string tooltip)
+    {
+        using var idScope = ImRaii.PushId(id);
+        bool pressed;
+        if (Plugin.TextureProvider.GetFromFile(LogoPath.Value).GetWrapOrDefault() is { } logo)
+        {
+            var pad = MathF.Round(2f * ImGuiHelpers.GlobalScale);
+            var side = ImGui.GetFrameHeight() - (pad * 2f);
+            pressed = ImGui.ImageButton(logo.Handle, new Vector2(side), Vector2.Zero, Vector2.One, (int)pad);
+        }
+        else
+            pressed = ImGuiComponents.IconButton("logo", FontAwesomeIcon.ExternalLinkAlt);
+
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(tooltip);
         return pressed;
     }

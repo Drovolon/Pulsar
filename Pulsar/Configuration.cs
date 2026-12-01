@@ -6,6 +6,20 @@ using Pulsar.Broadcast.Beefweb;
 
 namespace Pulsar;
 
+public enum ListeningBarMode
+{
+    WhileAnyonePlaying, // a broadcaster is nearby, whether or not you're listening to them
+    WhileListening,
+    Never,
+}
+
+public enum BroadcastBarMode
+{
+    WhileBroadcasting, // on air, or the player has a track playing or paused
+    Always,
+    Never,
+}
+
 [Serializable]
 public class Configuration : IPluginConfiguration
 {
@@ -25,6 +39,13 @@ public class Configuration : IPluginConfiguration
 
     // When nothing is explicitly pinned, auto-play whoever nearby is broadcasting.
     public bool ListeningAutoPlay { get; set; } = false;
+
+    // Control bar visibility settings
+    public ListeningBarMode ListeningBarVisibility { get; set; } = ListeningBarMode.WhileAnyonePlaying;
+    public BroadcastBarMode BroadcastBarVisibility { get; set; } = BroadcastBarMode.WhileBroadcasting;
+    public bool LockControlBars { get; set; } = false;
+    public float ControlBarOpacity { get; set; } = 1f;
+    public bool ControlBarOpaqueOnHover { get; set; } = false;
 
     public bool MuteGameBgmWhileListening { get; set; } = true;
     // Includes private playback through the broadcast tab's local monitor.

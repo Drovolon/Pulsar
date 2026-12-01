@@ -42,6 +42,15 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
             plugin.RefreshBgmMute();
         });
 
+        UiUtil.SectionHeader(theme, "CONTROL BARS");
+        var opacity = Math.Clamp(plugin.Configuration.ControlBarOpacity, ControlBar.MinOpacity, 1f);
+        var r = UiUtil.TrackBox(theme, "##bar-opacity", ImGui.GetContentRegionAvail().X, "Opacity", $"{opacity * 100f:0}%",
+                                ref opacity, 1f, true, true);
+        plugin.Configuration.ControlBarOpacity = MathF.Max(ControlBar.MinOpacity, MathF.Round(opacity, 2));
+        if (r.Deactivated) plugin.Configuration.Save();
+        DrawCheckbox("Make bar fully opaque on mouseover", plugin.Configuration.ControlBarOpaqueOnHover,
+                     value => plugin.Configuration.ControlBarOpaqueOnHover = value);
+
         UiUtil.SectionHeader(theme, "NOTIFICATIONS");
         ImGui.TextDisabled("Notify when nearby broadcaster is detected:");
         DrawCheckbox("Normally", plugin.Configuration.NotifyNearbyBroadcaster,
