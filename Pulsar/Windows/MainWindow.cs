@@ -28,6 +28,8 @@ public class MainWindow : Window, IDisposable
     public MainWindow(Plugin plugin) : base(GetWindowName(),
                                             ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse)
     {
+        Size = new Vector2(500, 800);
+        SizeCondition = ImGuiCond.FirstUseEver;
         SizeConstraints = new WindowSizeConstraints
         {
             MinimumSize = new Vector2(450, 400),
