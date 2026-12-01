@@ -29,6 +29,7 @@ public sealed record PulsarCursor
 internal sealed class IpcProvider : IDisposable
 {
     private const ulong DebugLoopbackIdent = ulong.MaxValue;
+    private const string DebugLoopbackAuthority = "Pulsar.DebugLoopback";
 
     private static readonly JsonSerializerOptions JsonOpts = new()
         { PropertyNameCaseInsensitive = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -59,6 +60,7 @@ internal sealed class IpcProvider : IDisposable
 
     private readonly ListeningManager listening;
     private readonly BroadcastManager broadcast;
+    private readonly IDalamudPluginInterface? pluginInterface; // null in unit tests
 
     private readonly ICallGateProvider<object?> ready;
     private readonly ICallGateProvider<object?> disposing;
@@ -70,7 +72,8 @@ internal sealed class IpcProvider : IDisposable
     private readonly ICallGateProvider<ulong, object?> clearPlayerData;
 
     public IpcProvider(IDalamudPluginInterface pi, ListeningManager listening, BroadcastManager broadcast) : this(
-        Gates.From(pi), listening, broadcast) { }
+        Gates.From(pi), listening, broadcast) =>
+        pluginInterface = pi;
 
     // for unit tests only
     internal IpcProvider(Gates gates, ListeningManager listening, BroadcastManager broadcast)
@@ -98,6 +101,7 @@ internal sealed class IpcProvider : IDisposable
 
         setPlayerData.RegisterAction(OnSetPlayerData);
         clearPlayerData.RegisterAction(OnClearPlayerData);
+        if (pluginInterface is not null) pluginInterface.ActivePluginsChanged += OnActivePluginsChanged;
 
         Enabled = true;
     }
@@ -108,6 +112,19 @@ internal sealed class IpcProvider : IDisposable
     }
 
     private void OnSetPlayerData(ulong ident, string currentFile, string? prefetchFile, string payload)
+    {
+        // Capture thread-local context before resolving names or posting to the listening actor.
+        var authority = setPlayerData.GetContext()?.SourcePlugin?.InternalName;
+        if (string.IsNullOrEmpty(authority))
+        {
+            Plugin.Log.Warning($"SetPlayerData[{ident:X}]: missing IPC caller, ignoring");
+            return;
+        }
+
+        ApplyPlayerData(ident, authority, currentFile, payload);
+    }
+
+    private void ApplyPlayerData(ulong ident, string authority, string currentFile, string payload)
     {
         try
         {
@@ -126,7 +143,7 @@ internal sealed class IpcProvider : IDisposable
 
             Plugin.Log.Debug($"SetPlayerData[{ident:x}] updating to {currentFile}");
 
-            listening.AddOrUpdatePair(ident, ResolveDisplayName(ident),
+            listening.AddOrUpdatePair(ident, authority, ResolveDisplayName(ident),
                                       new PairData(currentFile, TimeSpan.FromMilliseconds(cursor.PositionMs),
                                                    cursor.IsPlaying,
                                                    DateTimeOffset.FromUnixTimeMilliseconds(cursor.AsOfUnixMs),
@@ -169,8 +186,15 @@ internal sealed class IpcProvider : IDisposable
     {
         try
         {
-            Plugin.Log.Debug($"ClearPlayerData[{ident:x}] clearing");
-            listening.ClearPair(ident);
+            var authority = clearPlayerData.GetContext()?.SourcePlugin?.InternalName;
+            if (string.IsNullOrEmpty(authority))
+            {
+                Plugin.Log.Warning($"ClearPlayerData[{ident:X}]: missing IPC caller, ignoring");
+                return;
+            }
+
+            Plugin.Log.Debug($"ClearPlayerData[{ident:x}] clearing {authority}");
+            listening.ClearPair(ident, authority);
         }
         catch (Exception e)
         {
@@ -234,12 +258,11 @@ internal sealed class IpcProvider : IDisposable
     {
         if (data is null)
         {
-            OnClearPlayerData(DebugLoopbackIdent);
+            listening.ClearPair(DebugLoopbackIdent, DebugLoopbackAuthority);
             return;
         }
 
-        OnSetPlayerData(DebugLoopbackIdent, data.CurrentPath,
-                        string.IsNullOrEmpty(data.PrefetchPath) ? null : data.PrefetchPath,
+        ApplyPlayerData(DebugLoopbackIdent, DebugLoopbackAuthority, data.CurrentPath,
                         JsonSerializer.Serialize(data.Cursor, JsonOpts));
     }
 
@@ -256,5 +279,18 @@ internal sealed class IpcProvider : IDisposable
         getPlayerData.UnregisterFunc();
         setPlayerData.UnregisterAction();
         clearPlayerData.UnregisterAction();
+        if (pluginInterface is not null) pluginInterface.ActivePluginsChanged -= OnActivePluginsChanged;
+    }
+
+    // Clear all pair data from a sync service if unloads. Technically the sync service should handle
+    // this, but it's easy enough to handle on our end if something goes wrong on theirs.
+    private void OnActivePluginsChanged(IActivePluginsChangedEventArgs args)
+    {
+        if (args.Kind != PluginListInvalidationKind.Unloaded) return;
+        foreach (var plugin in args.AffectedPlugins)
+        {
+            Plugin.Log.Debug($"{plugin.InternalName} unloaded, clearing its player data");
+            listening.ClearAuthority(plugin.InternalName);
+        }
     }
 }

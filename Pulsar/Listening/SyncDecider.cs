@@ -32,6 +32,8 @@ internal abstract record EngineAction
     internal sealed record Resume : EngineAction;
 
     internal sealed record Stop : EngineAction;
+
+    internal sealed record Ended : EngineAction;
 }
 
 /// <summary>
@@ -101,6 +103,10 @@ internal static class SyncDecider
                 if (remaining > TimeSpan.Zero && remaining <= MaxLag)
                     return new EngineAction.Wait();
             }
+
+            if (desired is { IsPlaying: true, Meta.DurationMs: > 0 } &&
+                startPos >= TimeSpan.FromMilliseconds(desired.Meta.DurationMs))
+                return new EngineAction.Ended();
 
             return new EngineAction.Load(desired.FilePath, startPos, desired.IsPlaying);
         }

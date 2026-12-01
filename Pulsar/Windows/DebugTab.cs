@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Text.Json;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
@@ -13,7 +14,7 @@ internal sealed class DebugTab(Plugin plugin, FileDialogManager fileDialogManage
 {
     private bool monitoring = plugin.Configuration.DebugLoopbackEnabled;
 
-    private int dbgIdent = 1;
+    private string dbgIdentHex = "1";
     private string dbgPath = "";
     private bool dbgIsPlaying = true;
     private float dbgPositionSec;
@@ -29,7 +30,46 @@ internal sealed class DebugTab(Plugin plugin, FileDialogManager fileDialogManage
         DrawNotificationTester();
         ImGui.Separator();
         ImGui.Spacing();
+        DrawPairAuthorities();
+        ImGui.Separator();
+        ImGui.Spacing();
         DrawIpcTester();
+    }
+
+    /// <summary>Which sync services have registered each pair. The first listed owns playback.</summary>
+    private void DrawPairAuthorities()
+    {
+        ImGui.TextDisabled("Pair authorities");
+        ImGui.Separator();
+
+        var pairs = plugin.Listening?.View;
+        if (pairs is null || pairs.Count == 0)
+        {
+            ImGui.TextUnformatted("No pairs.");
+            ImGui.Spacing();
+            return;
+        }
+
+        if (ImGui.BeginTable("##pairAuthorities", 3, ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingFixedFit))
+        {
+            ImGui.TableSetupColumn("Pair");
+            ImGui.TableSetupColumn("Address (click to test)");
+            ImGui.TableSetupColumn("Authorities (owner first)");
+            ImGui.TableHeadersRow();
+            foreach (var pair in pairs)
+            {
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted(pair.NameOrFallback);
+                ImGui.TableNextColumn();
+                if (ImGui.Selectable($"{pair.Ident:X}")) dbgIdentHex = $"{pair.Ident:X}";
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted(string.Join(", ", pair.Authorities));
+            }
+
+            ImGui.EndTable();
+        }
+
+        ImGui.Spacing();
     }
 
     /// <summary>
@@ -65,7 +105,8 @@ internal sealed class DebugTab(Plugin plugin, FileDialogManager fileDialogManage
         ImGui.TextDisabled("IPC tester");
         ImGui.Separator();
 
-        ImGui.InputInt("Pair id", ref dbgIdent);
+        ImGui.SetNextItemWidth(300);
+        ImGui.InputText("Pair address (hex)", ref dbgIdentHex, 16, ImGuiInputTextFlags.CharsHexadecimal);
 
         ImGui.SetNextItemWidth(300);
         ImGui.InputText("##dbgpath", ref dbgPath, 1024);
@@ -172,7 +213,7 @@ internal sealed class DebugTab(Plugin plugin, FileDialogManager fileDialogManage
 
     private void SendDebugSet()
     {
-        if (string.IsNullOrWhiteSpace(dbgPath)) return;
+        if (string.IsNullOrWhiteSpace(dbgPath) || !TryGetIdent(out var ident)) return;
         try
         {
             var cursor = new PulsarCursor
@@ -185,7 +226,7 @@ internal sealed class DebugTab(Plugin plugin, FileDialogManager fileDialogManage
             var cursorJson = JsonSerializer.Serialize(cursor);
             Plugin.PluginInterface
                   .GetIpcSubscriber<ulong, string, string?, string, object?>(PulsarIpcEndpoints.SetPlayerData)
-                  .InvokeAction((ulong)dbgIdent, dbgPath, null, cursorJson);
+                  .InvokeAction(ident, dbgPath, null, cursorJson);
         }
         catch (Exception e)
         {
@@ -193,12 +234,16 @@ internal sealed class DebugTab(Plugin plugin, FileDialogManager fileDialogManage
         }
     }
 
+    private bool TryGetIdent(out ulong ident) =>
+        ulong.TryParse(dbgIdentHex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ident);
+
     private void SendDebugClear()
     {
+        if (!TryGetIdent(out var ident)) return;
         try
         {
             Plugin.PluginInterface.GetIpcSubscriber<ulong, object?>(PulsarIpcEndpoints.ClearPlayerData)
-                  .InvokeAction((ulong)dbgIdent);
+                  .InvokeAction(ident);
         }
         catch (Exception e)
         {

@@ -10,21 +10,14 @@ using StreamJsonRpc;
 
 namespace Pulsar.Listening;
 
-public record PairData(
-    string FilePath,
-    TimeSpan Position,
-    bool IsPlaying,
-    DateTimeOffset ObservedAt,
-    long CursorEpoch,
-    TrackMeta? Meta);
-
-internal class PairState(PairData data)
+internal class PairState(string authority, PairData initial)
 {
-    internal PairData Data = data;
-    internal string? DisplayName; // resolved character name; null if the address couldn't be resolved
+    internal readonly PairAuthorities Authorities = new(authority, initial);
+    internal PairData Data => Authorities.Current;
+    internal string? DisplayName; // resolved character name; keeps the last one when a lookup fails
     internal float Volume = 1f;
     internal bool Muted;
-    internal int FailCount; // consecutive load failures for Data
+    internal int FailCount; // consecutive load failures for the authority's data
 }
 
 /// <summary>
@@ -38,7 +31,8 @@ public readonly record struct PairView(
     float Volume,
     bool Muted,
     bool Active, // this source is currently playing audio
-    bool Pinned) // this source was selected as an override by the user
+    bool Pinned, // this source was selected as an override by the user
+    IReadOnlyList<string> Authorities) // sync services registered for this pair; the first owns playback
 {
     public string NameOrFallback => DisplayName ?? $"{Ident:X}";
 }
@@ -76,9 +70,11 @@ public class ListeningManager : IAsyncDisposable
 
     private abstract record Message;
 
-    private sealed record PairUpdated(ulong Ident, string? DisplayName, PairData Data) : Message;
+    private sealed record PairUpdated(ulong Ident, string Authority, string? DisplayName, PairData Data) : Message;
 
-    private sealed record PairCleared(ulong Ident) : Message;
+    private sealed record PairCleared(ulong Ident, string Authority) : Message;
+
+    private sealed record AuthorityGone(string Authority) : Message;
 
     private sealed record ActiveSet(ulong Ident) : Message;
 
@@ -210,10 +206,13 @@ public class ListeningManager : IAsyncDisposable
     /// </summary>
     public void OnEngineReconnected() => engineSession.OnEngineReconnected();
 
-    public void AddOrUpdatePair(ulong ident, string? displayName, PairData data) =>
-        Post(new PairUpdated(ident, displayName, data));
+    internal void AddOrUpdatePair(ulong ident, string authority, string? displayName, PairData data) =>
+        Post(new PairUpdated(ident, authority, displayName, data));
 
-    public void ClearPair(ulong ident) => Post(new PairCleared(ident));
+    internal void ClearPair(ulong ident, string authority) => Post(new PairCleared(ident, authority));
+
+    /// <summary>Used to clear authorities for all pairs if a service goes away (e.g. plugin unload)</summary>
+    internal void ClearAuthority(string authority) => Post(new AuthorityGone(authority));
 
     /// <summary>Pin a specific source. Ignored if the address can't be resolved to a character name.</summary>
     public void SetActive(ulong ident) => Post(new ActiveSet(ident));
@@ -248,7 +247,8 @@ public class ListeningManager : IAsyncDisposable
             // Keep showing the track being heard while its replacement loads.
             var data = ident == selectedSourceId && ident == appliedSourceId ? appliedData ?? p.Data : p.Data;
             list.Add(new PairView(ident, p.DisplayName, data.Meta, data.FilePath, p.Volume, p.Muted,
-                                  ident == selectedSourceId, pinnedName is not null && p.DisplayName == pinnedName));
+                                  ident == selectedSourceId, pinnedName is not null && p.DisplayName == pinnedName,
+                                  p.Authorities.Names));
         }
 
         published = new PublishedState(list, autoPlay, pinnedName is not null);
@@ -258,24 +258,25 @@ public class ListeningManager : IAsyncDisposable
     private void OnEngineObserved(EngineObservation observation) => Post(new EngineObserved(observation));
     private void OnSessionReconnected() => Post(new EngineReconnected());
 
-    private void Apply(Message message)
+    private bool Apply(Message message)
     {
         Plugin.Log.Debug("ListeningManager applying {message}", message);
         switch (message)
         {
-            case PairUpdated(var ident, var displayName, var data):
+            case PairUpdated(var ident, var authority, var displayName, var data):
                 if (pairs.TryGetValue(ident, out var pair))
                 {
-                    if (!pair.Data.IsPlaying && data.IsPlaying && pair.Data.FilePath == data.FilePath)
-                        playbackStartedNotifications.Add(ident);
-                    pair.Data = data;
-                    pair.FailCount = 0;
+                    var previous = pair.Data;
                     if (displayName is not null) pair.DisplayName = displayName;
+                    if (!pair.Authorities.Set(authority, data)) return false;
+                    if (!previous.IsPlaying && data.IsPlaying && previous.FilePath == data.FilePath)
+                        playbackStartedNotifications.Add(ident);
+                    pair.FailCount = 0;
                 }
                 else
                 {
                     newPairNotifications.Add(ident);
-                    pairs[ident] = new PairState(data)
+                    pairs[ident] = new PairState(authority, data)
                     {
                         DisplayName = displayName,
                         Volume = displayName is not null ? preferredVolumes.GetValueOrDefault(displayName, 1f) : 1f,
@@ -284,18 +285,16 @@ public class ListeningManager : IAsyncDisposable
 
                 break;
 
-            case PairCleared(var ident):
-                pairs.Remove(ident);
-                newPairNotifications.Remove(ident);
-                playbackStartedNotifications.Remove(ident);
-                if (appliedSourceId == ident)
-                {
-                    appliedSourceId = null;
-                    appliedData = null;
-                    playbackTarget = null;
-                }
+            case PairCleared(var ident, var authority):
+                return ClearAuthority(ident, authority);
 
-                break;
+            case AuthorityGone(var authority):
+            {
+                var changed = false;
+                foreach (var ident in new List<ulong>(pairs.Keys))
+                    changed |= ClearAuthority(ident, authority);
+                return changed;
+            }
 
             case ActiveSet(var ident):
                 if (pairs.TryGetValue(ident, out var toPin) && toPin.DisplayName is { } name)
@@ -375,6 +374,36 @@ public class ListeningManager : IAsyncDisposable
                 if (playbackTarget is not null) MarkPlayback(ListenerPlaybackStatus.Loading);
                 break;
         }
+
+        return true;
+    }
+
+    /// <returns>True if playback needs reconciliation (the authority changed or pair was removed).</returns>
+    private bool ClearAuthority(ulong ident, string authority)
+    {
+        if (!pairs.TryGetValue(ident, out var pair)) return false;
+        switch (pair.Authorities.Clear(authority))
+        {
+            case ClearOutcome.HandedOff:
+                pair.FailCount = 0;
+                return true;
+            case ClearOutcome.Empty:
+                RemovePair(ident);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void RemovePair(ulong ident)
+    {
+        pairs.Remove(ident);
+        newPairNotifications.Remove(ident);
+        playbackStartedNotifications.Remove(ident);
+        if (appliedSourceId != ident) return;
+        appliedSourceId = null;
+        appliedData = null;
+        playbackTarget = null;
     }
 
     private async Task MessageLoop(CancellationToken token)
@@ -393,8 +422,7 @@ public class ListeningManager : IAsyncDisposable
                                 PublishEngineSnapshot(observation.Snapshot);
                             break;
                         default:
-                            Apply(message);
-                            reconcile = true;
+                            reconcile |= Apply(message);
                             break;
                     }
 
@@ -470,7 +498,8 @@ public class ListeningManager : IAsyncDisposable
         Apply(action);
         appliedSourceId = activeId;
         appliedData = active?.Data;
-        MaybeNotifyTrackChanged(previousAppliedSourceId, previousAppliedData);
+        if (action is EngineAction.Ended) MarkPlayback(ListenerPlaybackStatus.Ended);
+        else MaybeNotifyTrackChanged(previousAppliedSourceId, previousAppliedData);
     }
 
     private void FlushPairNotifications()
@@ -709,6 +738,7 @@ public class ListeningManager : IAsyncDisposable
 
                 break;
             case EngineAction.Stop:
+            case EngineAction.Ended:
                 engineTarget = null;
                 engineSession.SetTarget(null);
                 break;
