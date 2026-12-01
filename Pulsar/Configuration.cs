@@ -24,7 +24,7 @@ public class Configuration : IPluginConfiguration
     public Dictionary<string, float> ListeningPairVolumes { get; set; } = [];
 
     // When nothing is explicitly pinned, auto-play whoever nearby is broadcasting.
-    public bool ListeningAutoPlay { get; set; } = true;
+    public bool ListeningAutoPlay { get; set; } = false;
 
     public bool MuteGameBgmWhileListening { get; set; } = true;
     // Includes private playback through the broadcast tab's local monitor.
