@@ -20,6 +20,7 @@ internal sealed class ListeningBar(Plugin plugin, UiTheme theme)
         return Plugin.Configuration.ListeningBarVisibility switch
         {
             ListeningBarMode.Never => false,
+            ListeningBarMode.Always => true,
             ListeningBarMode.WhileListening => ListeningUi.ActiveSource(listening.View) is not null,
             _ => listening.View.Count > 0,
         };
@@ -64,11 +65,14 @@ internal sealed class ListeningBar(Plugin plugin, UiTheme theme)
         ImGui.SameLine();
         if (active is not { } source)
         {
-            // Someone's broadcasting nearby, but nothing is selected to play.
+            // Nothing is selected to play.
             var none = 0f;
-            var nearby = sources.Count == 1
-                             ? $"{sources[0].NameOrFallback} is broadcasting nearby"
-                             : $"{sources.Count} broadcasters nearby";
+            var nearby = sources.Count switch
+            {
+                0 => "No one nearby is broadcasting",
+                1 => $"{sources[0].NameOrFallback} is broadcasting nearby",
+                _ => $"{sources.Count} broadcasters nearby",
+            };
             UiUtil.TrackBox(theme, "##track", ImGui.GetContentRegionAvail().X, nearby, null, ref none, 0f, false, false);
             return;
         }

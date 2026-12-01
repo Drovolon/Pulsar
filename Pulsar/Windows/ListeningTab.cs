@@ -8,8 +8,14 @@ namespace Pulsar.Windows;
 
 internal sealed class ListeningTab(Plugin plugin, UiTheme theme)
 {
-    // Indexed by ListeningBarMode.
-    private static readonly string[] BarModeLabels = ["While anyone is playing", "While listening", "Never"];
+    // Dropdown order; BarModeLabels lines up with it.
+    private static readonly ListeningBarMode[] BarModes =
+    [
+        ListeningBarMode.WhileAnyonePlaying, ListeningBarMode.WhileListening, ListeningBarMode.Always,
+        ListeningBarMode.Never,
+    ];
+
+    private static readonly string[] BarModeLabels = ["While anyone is playing", "While listening", "Always", "Never"];
 
     // Reused across frames to avoid allocations
     private readonly List<CardOption> options = [];
@@ -26,10 +32,10 @@ internal sealed class ListeningTab(Plugin plugin, UiTheme theme)
 
         // An unknown saved value behaves as the default, so show it as that.
         var barMode = plugin.Configuration.ListeningBarVisibility;
-        if (!Enum.IsDefined(barMode)) barMode = ListeningBarMode.WhileAnyonePlaying;
-        if (UiUtil.LabeledCombo("Show control bar:", "##showbar", BarModeLabels, (int)barMode) is { } picked)
+        var barIndex = Math.Max(0, Array.IndexOf(BarModes, barMode));
+        if (UiUtil.LabeledCombo("Show control bar:", "##showbar", BarModeLabels, barIndex) is { } picked)
         {
-            plugin.Configuration.ListeningBarVisibility = (ListeningBarMode)picked;
+            plugin.Configuration.ListeningBarVisibility = BarModes[picked];
             plugin.Configuration.Save();
         }
 

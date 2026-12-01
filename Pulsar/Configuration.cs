@@ -6,11 +6,13 @@ using Pulsar.Broadcast.Beefweb;
 
 namespace Pulsar;
 
+// Saved in config by number: append new values, never renumber.
 public enum ListeningBarMode
 {
-    WhileAnyonePlaying, // a broadcaster is nearby, whether or not you're listening to them
-    WhileListening,
-    Never,
+    WhileAnyonePlaying = 0, // a broadcaster is nearby, whether or not you're listening to them
+    WhileListening = 1,
+    Never = 2,
+    Always = 3,
 }
 
 public enum BroadcastBarMode
