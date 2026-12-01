@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
 using Pulsar.Common;
@@ -33,19 +34,33 @@ public sealed class FilePlayer
         Channel.CreateUnbounded<PlaybackCommand>(new UnboundedChannelOptions { SingleReader = true });
 
     private readonly Task loop;
-    private readonly Func<IWavePlayer> deviceFactory;
+    // id is the bound endpoint's (if one exists)
+    private readonly Func<(IWavePlayer Device, string? Id)> deviceFactory;
 
-    public FilePlayer() : this(DefaultDevice) { }
+    private sealed record RebindCommand(string? DeviceId) : PlaybackCommand; // not part of public API
+
+    private readonly DefaultDeviceWatcher? deviceWatcher;
+
+    public FilePlayer() : this(DefaultDevice)
+    {
+        deviceWatcher = DefaultDeviceWatcher.TryStart(id => mailbox.Writer.TryWrite(new RebindCommand(id)));
+    }
 
     // used for tests, to avoid playing real audio while running tests
     // (though it would be amusing to hear fake tones and such... once.)
-    public FilePlayer(Func<IWavePlayer> deviceFactory)
+    public FilePlayer(Func<IWavePlayer> deviceFactory) : this(() => (deviceFactory(), null)) { }
+
+    private FilePlayer(Func<(IWavePlayer Device, string? Id)> deviceFactory)
     {
         this.deviceFactory = deviceFactory;
         loop = ProcessAsync();
     }
 
-    private static IWavePlayer DefaultDevice() => new WasapiPlayerBuilder().WithMmcssThreadPriority().Build();
+    private static (IWavePlayer Device, string? Id) DefaultDevice()
+    {
+        var player = EndpointPlayer.OnDefaultEndpoint();
+        return (player, player.EndpointId);
+    }
 
     public void Load(string path, TimeSpan position, bool playing, long playbackId = 0) =>
         mailbox.Writer.TryWrite(new LoadCommand(path, position, playing, playbackId));
@@ -120,15 +135,15 @@ public sealed class FilePlayer
     private async Task Unload(IWavePlayer? device, WaveStream? reader, TaskCompletionSource? trackEnded, bool started)
     {
         Log.Debug("Unload enter (device={device}, started={started})", device is null ? "null" : "present", started);
-        if (device is null) return;
         try
         {
-            device.Stop();
-            Log.Debug("Unload: Stop() returned, awaiting trackEnded");
-            // A never-started device has no play thread: Stop() is a no-op and
-            // PlaybackStopped will never fire, so awaiting it would wedge the loop.
-            if (trackEnded is not null && started) await trackEnded.Task;
-            Log.Debug("Unload: trackEnded done, disposing");
+            if (device is not null)
+            {
+                device.Stop();
+                Log.Debug("Unload: Stop() returned, awaiting trackEnded");
+                if (trackEnded is not null && started) await trackEnded.Task;
+                Log.Debug("Unload: trackEnded done, disposing");
+            }
         }
         catch (Exception e)
         {
@@ -147,6 +162,8 @@ public sealed class FilePlayer
         VolumeSampleProvider? volumeProvider = null;
         TaskCompletionSource? trackEnded = null;
         var deviceStarted = false; // whether Play() ever ran on the current device
+        string? boundDeviceId = null;
+        long? disconnectedAt = null; // reader position at the last device disconnect
         var volume = 1.0f;
 
         var next = mailbox.Reader.ReadAsync().AsTask();
@@ -159,6 +176,30 @@ public sealed class FilePlayer
             {
                 if (trackEnded is not null && await Task.WhenAny(next, trackEnded.Task) == trackEnded.Task)
                 {
+                    // Unplugged or reconfigured mid-track: carry on with the current default.
+                    // Can't wait for the watcher here, a reconfigure doesn't change the default.
+                    if (trackEnded.Task.Exception?.InnerException is AudioDeviceDisconnectedException
+                        && reader is not null)
+                    {
+                        // No progress since the last disconnect: the replacement died before playing
+                        // anything. Park instead of rebuilding.
+                        var stalled = reader.Position == disconnectedAt;
+                        disconnectedAt = reader.Position;
+                        if (stalled)
+                        {
+                            await DropDevice();
+                            Log.Warning("Replacement output device disconnected immediately; playback {playbackId} " +
+                                        "parked until the default device changes", Snapshot.PlaybackId);
+                        }
+                        else
+                        {
+                            Log.Information("Output device disconnected; moving to the default device");
+                            await Rebind();
+                        }
+
+                        continue;
+                    }
+
                     var reason = trackEnded.Task.IsFaulted ? EndReason.Failed : EndReason.Finished;
                     var endedPlaybackId = Snapshot.PlaybackId;
                     Log.Debug("Playback ended ({reason})", reason);
@@ -217,7 +258,7 @@ public sealed class FilePlayer
                                 // audio data path is:
                                 // decoder -> Volume -> progress provider -> device
                                 volumeProvider = new VolumeSampleProvider(reader.ToSampleProvider()) { Volume = volume };
-                                trackEnded = BuildDevice(out device);
+                                trackEnded = BuildDevice(out device, out boundDeviceId);
                                 device!.Init(new ProgressProvider(volumeProvider.ToWaveProvider(), reader,
                                                                   position => ReportPosition(playbackId, position)));
                                 MixerIdentity.TryApply();
@@ -239,34 +280,35 @@ public sealed class FilePlayer
                             }
                             catch (Exception e)
                             {
-                                ReportError(e, "Load failed");
-                                device?.Dispose();
-                                device = null;
-                                reader?.Dispose();
-                                reader = null;
-                                trackEnded = null;
-                                volumeProvider = null;
-                                deviceStarted = false;
-                                var terminal = Update(current => new EngineSnapshot(
-                                                          PlaybackState.Stopped, null, current.LastError, null,
-                                                          DateTimeOffset.UtcNow, playbackId,
-                                                          TerminalReason: EndReason.Failed));
-                                RaiseUpdated(terminal);
+                                Abandon(e, "Load failed", playbackId);
                             }
 
                             break;
                         }
 
+                        case RebindCommand r:
+                            // Already there: a disconnect moved us before this notification arrived.
+                            if (r.DeviceId is not null && r.DeviceId == boundDeviceId) break;
+                            await Rebind();
+                            break;
+
                         case ResumeCommand:
                             if (Snapshot.State == PlaybackState.Paused)
                             {
-                                device?.Play();
-                                deviceStarted = true;
+                                var parked = device is null;
+                                if (!parked)
+                                {
+                                    device!.Play();
+                                    deviceStarted = true;
+                                }
+
                                 var committed = Update(current => current with
                                 {
                                     State = PlaybackState.Playing,
                                     ObservedAt = DateTimeOffset.UtcNow,
                                 });
+                                // Parked: resuming is another chance to find a device.
+                                if (parked) await Rebind();
                                 RaiseUpdated(committed);
                             }
 
@@ -336,6 +378,97 @@ public sealed class FilePlayer
 
         return;
 
+        // Stops and disposes the device only. The reader and volume provider stay.
+        async Task DropDevice()
+        {
+            if (device is null) return;
+            var old = device;
+            var ended = trackEnded;
+            var started = deviceStarted;
+            device = null;
+            trackEnded = null;
+            deviceStarted = false;
+            boundDeviceId = null;
+
+            try
+            {
+                old.Stop();
+                if (ended is not null && started) await ended.Task;
+            }
+            catch (AudioDeviceDisconnectedException)
+            {
+                // Expected when the device is already gone.
+            }
+            catch (Exception e)
+            {
+                ReportError(e, "Playback error");
+            } finally
+            {
+                old.Dispose();
+            }
+        }
+
+        // Moves the current playback to the default device. The reader keeps its position.
+        // With no usable device the playback is parked: reader kept, no device, published state
+        // unchanged, until a later rebind finds one. False if nothing was loaded.
+        async Task<bool> Rebind()
+        {
+            if (reader is null || volumeProvider is null) return false;
+
+            var playbackId = Snapshot.PlaybackId;
+            var wasPlaying = Snapshot.State == PlaybackState.Playing;
+            var wasParked = device is null;
+
+            await DropDevice();
+
+            try
+            {
+                trackEnded = BuildDevice(out device, out boundDeviceId);
+                device!.Init(new ProgressProvider(volumeProvider.ToWaveProvider(), reader,
+                                                  position => ReportPosition(playbackId, position)));
+                MixerIdentity.TryApply();
+                if (wasPlaying)
+                {
+                    device.Play();
+                    deviceStarted = true;
+                }
+
+                if (wasParked) Log.Information("Output device found; parked playback {playbackId} continues", playbackId);
+            }
+            catch (Exception e)
+            {
+                device?.Dispose();
+                device = null;
+                trackEnded = null;
+                deviceStarted = false;
+                boundDeviceId = null;
+                Log.Warning(e, "No usable output device; playback {playbackId} parked until the default device changes",
+                            playbackId);
+            }
+
+            return true;
+        }
+
+        // Drops a half-built playback and publishes it as failed.
+        void Abandon(Exception e, string context, long playbackId)
+        {
+            ReportError(e, context);
+            device?.Dispose();
+            device = null;
+            reader?.Dispose();
+            reader = null;
+            trackEnded = null;
+            volumeProvider = null;
+            deviceStarted = false;
+            boundDeviceId = null;
+            disconnectedAt = null;
+            var terminal = Update(current => new EngineSnapshot(
+                                      PlaybackState.Stopped, null, current.LastError, null,
+                                      DateTimeOffset.UtcNow, playbackId,
+                                      TerminalReason: EndReason.Failed));
+            RaiseUpdated(terminal);
+        }
+
         async Task UnloadAndReset()
         {
             await Unload(device, reader, trackEnded, deviceStarted);
@@ -344,12 +477,16 @@ public sealed class FilePlayer
             trackEnded = null;
             volumeProvider = null;
             deviceStarted = false;
+            boundDeviceId = null;
+            disconnectedAt = null;
         }
     }
 
-    private TaskCompletionSource BuildDevice(out IWavePlayer? device)
+    private TaskCompletionSource BuildDevice(out IWavePlayer? device, out string? deviceId)
     {
-        device = deviceFactory();
+        device = null;
+        deviceId = null;
+        (device, deviceId) = deviceFactory();
         var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         device.PlaybackStopped += (_, e) =>
         {
@@ -372,6 +509,7 @@ public sealed class FilePlayer
 
     public async ValueTask DisposeAsync()
     {
+        deviceWatcher?.Dispose();
         mailbox.Writer.Complete();
         await loop;
     }

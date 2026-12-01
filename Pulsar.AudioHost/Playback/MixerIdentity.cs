@@ -18,7 +18,7 @@ public static class MixerIdentity
         try
         {
             // Same endpoint selection as WasapiPlayerBuilder's default (Render/Console).
-            var enumerator = new MMDeviceEnumerator();
+            using var enumerator = new MMDeviceEnumerator();
             using var device = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Console);
             device.AudioSessionManager.AudioSessionControl.DisplayName = Name;
         }
