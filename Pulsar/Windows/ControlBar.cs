@@ -34,6 +34,11 @@ internal abstract class ControlBar : Window
 
     private bool Locked => Plugin.Configuration.LockControlBars;
 
+    public sealed override bool DrawConditions()
+        => !(Plugin.Configuration.HideControlBarsInGpose && Plugin.ClientState.IsGPosing) && ShouldShow();
+
+    protected abstract bool ShouldShow();
+
     public override void PreDraw()
     {
         Flags = Locked ? BaseFlags | ImGuiWindowFlags.NoMove : BaseFlags;

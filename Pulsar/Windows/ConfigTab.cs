@@ -43,6 +43,12 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
         });
 
         UiUtil.SectionHeader(theme, "CONTROL BARS");
+        const string listeningLabel = "Show listening bar:";
+        const string broadcastLabel = "Show broadcast bar:";
+        var labelWidth = MathF.Max(ImGui.CalcTextSize(listeningLabel).X, ImGui.CalcTextSize(broadcastLabel).X) +
+                         ImGui.GetStyle().ItemSpacing.X;
+        ListeningBar.DrawVisibilityCombo(plugin.Configuration, listeningLabel, labelWidth);
+        BroadcastBar.DrawVisibilityCombo(plugin.Configuration, broadcastLabel, labelWidth);
         var opacity = Math.Clamp(plugin.Configuration.ControlBarOpacity, ControlBar.MinOpacity, 1f);
         var r = UiUtil.TrackBox(theme, "##bar-opacity", ImGui.GetContentRegionAvail().X, "Opacity", $"{opacity * 100f:0}%",
                                 ref opacity, 1f, true, true);
@@ -50,6 +56,8 @@ internal sealed class ConfigTab(Plugin plugin, FileDialogManager fileDialogManag
         if (r.Deactivated) plugin.Configuration.Save();
         DrawCheckbox("Make bar fully opaque on mouseover", plugin.Configuration.ControlBarOpaqueOnHover,
                      value => plugin.Configuration.ControlBarOpaqueOnHover = value);
+        DrawCheckbox("Hide in GPose", plugin.Configuration.HideControlBarsInGpose,
+                     value => plugin.Configuration.HideControlBarsInGpose = value);
 
         UiUtil.SectionHeader(theme, "NOTIFICATIONS");
         ImGui.TextDisabled("Notify when nearby broadcaster is detected:");

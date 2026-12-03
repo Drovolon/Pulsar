@@ -188,12 +188,15 @@ internal static class UiUtil
     }
 
     // "Label: [combo]" on one row. Returns the newly picked index, or null if unchanged.
-    internal static int? LabeledCombo(string label, string id, string[] options, int current)
+    // labelWidth > 0 reserves that much for the label, to line up combos under each other.
+    internal static int? LabeledCombo(string label, string id, string[] options, int current, float labelWidth = 0f)
     {
         int? picked = null;
+        var startX = ImGui.GetCursorPosX();
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted(label);
-        ImGui.SameLine();
+        if (labelWidth > 0f) ImGui.SameLine(startX + labelWidth);
+        else ImGui.SameLine();
         ImGui.SetNextItemWidth(200f * ImGuiHelpers.GlobalScale);
         if (!ImGui.BeginCombo(id, options[current])) return null;
         for (var i = 0; i < options.Length; i++)

@@ -37,6 +37,9 @@ public sealed class Plugin : IAsyncDalamudPlugin
     [PluginService]
     internal static ITextureProvider TextureProvider { get; private set; } = null!;
 
+    [PluginService]
+    internal static IClientState ClientState { get; private set; } = null!;
+
     // These three have internal setters (not private): Pulsar.Tests installs fakes for them.
     [PluginService]
     internal static IPluginLog Log { get; set; } = null!;

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
@@ -14,7 +15,23 @@ namespace Pulsar.Windows;
 internal sealed class ListeningBar(Plugin plugin, UiTheme theme)
     : ControlBar("Pulsar Listening###pulsar-listening-bar", plugin, MainTab.Listening)
 {
-    public override bool DrawConditions()
+    private static readonly ListeningBarMode[] BarModes =
+    [
+        ListeningBarMode.WhileAnyonePlaying, ListeningBarMode.WhileListening, ListeningBarMode.Always,
+        ListeningBarMode.Never,
+    ];
+
+    private static readonly string[] BarModeLabels = ["While anyone is playing", "While listening", "Always", "Never"];
+
+    internal static void DrawVisibilityCombo(Configuration config, string label, float labelWidth = 0f)
+    {
+        var index = Math.Max(0, Array.IndexOf(BarModes, config.ListeningBarVisibility));
+        if (UiUtil.LabeledCombo(label, "##listening-bar-mode", BarModeLabels, index, labelWidth) is not { } picked) return;
+        config.ListeningBarVisibility = BarModes[picked];
+        config.Save();
+    }
+
+    protected override bool ShouldShow()
     {
         if (Plugin.Listening is not { } listening) return false;
         return Plugin.Configuration.ListeningBarVisibility switch

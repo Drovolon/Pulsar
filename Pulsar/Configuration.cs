@@ -48,6 +48,7 @@ public class Configuration : IPluginConfiguration
     public bool LockControlBars { get; set; } = false;
     public float ControlBarOpacity { get; set; } = 1f;
     public bool ControlBarOpaqueOnHover { get; set; } = false;
+    public bool HideControlBarsInGpose { get; set; } = true;
 
     public bool MuteGameBgmWhileListening { get; set; } = true;
     // Includes private playback through the broadcast tab's local monitor.

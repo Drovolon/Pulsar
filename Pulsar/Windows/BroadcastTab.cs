@@ -22,9 +22,6 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
     private static readonly string[] ModeLabels =
         ["Play a folder", "Play files from a Penumbra mod", "Local player (Foobar2000 or DeaDBeeF via beefweb API)"];
 
-    // Indexed by BroadcastBarMode.
-    private static readonly string[] BarModeLabels = ["While broadcasting", "Always", "Never"];
-
     private BroadcastMode mode = plugin.Configuration.BroadcastMode;
 
     private readonly SeekDrag seek = new();
@@ -47,14 +44,6 @@ internal sealed class BroadcastTab(Plugin plugin, FileDialogManager fileDialogMa
 
     public void Draw()
     {
-        var barMode = plugin.Configuration.BroadcastBarVisibility;
-        if (!Enum.IsDefined(barMode)) barMode = BroadcastBarMode.WhileBroadcasting;
-        if (UiUtil.LabeledCombo("Show control bar:", "##showbar", BarModeLabels, (int)barMode) is { } picked)
-        {
-            plugin.Configuration.BroadcastBarVisibility = (BroadcastBarMode)picked;
-            plugin.Configuration.Save();
-        }
-
         UiUtil.SectionHeader(theme, "SOURCE");
 
         ImGui.SetNextItemWidth(-1f);

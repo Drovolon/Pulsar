@@ -22,7 +22,18 @@ internal sealed class BroadcastBar(Plugin plugin, UiTheme theme)
 
     private bool Beefweb => Plugin.Configuration.BroadcastMode == BroadcastMode.Beefweb;
 
-    public override bool DrawConditions()
+    private static readonly string[] BarModeLabels = ["While broadcasting", "Always", "Never"];
+
+    internal static void DrawVisibilityCombo(Configuration config, string label, float labelWidth = 0f)
+    {
+        var mode = config.BroadcastBarVisibility;
+        if (!Enum.IsDefined(mode)) mode = BroadcastBarMode.WhileBroadcasting;
+        if (UiUtil.LabeledCombo(label, "##broadcast-bar-mode", BarModeLabels, (int)mode, labelWidth) is not { } picked) return;
+        config.BroadcastBarVisibility = (BroadcastBarMode)picked;
+        config.Save();
+    }
+
+    protected override bool ShouldShow()
     {
         var mode = Plugin.Configuration.BroadcastBarVisibility;
         if (mode == BroadcastBarMode.Never || Plugin.Broadcast is not { } broadcast) return false;
