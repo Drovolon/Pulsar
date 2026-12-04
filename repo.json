@@ -3,7 +3,7 @@
     "Author": "Drovolon",
     "Name": "Pulsar",
     "InternalName": "Pulsar",
-    "AssemblyVersion": "1.0.0.0",
+    "AssemblyVersion": "1.1.0.0",
     "Description": "A plugin to sync sound files. /pulsar to open config. Requires a compatible sync plugin, like Lightless.",
     "ApplicableVersion": "any",
     "Tags": [
@@ -18,15 +18,15 @@
     "IconUrl": "https://raw.githubusercontent.com/Drovolon/Pulsar/main/Pulsar/images/icon.png",
     "Punchline": "A plugin to sync sound files.",
     "AcceptsFeedback": true,
-    "Changelog": "Initial full release :-)",
-    "DownloadLinkInstall": "https://github.com/Drovolon/Pulsar/releases/download/v1.0.0.0/Pulsar.zip",
-    "DownloadLinkUpdate": "https://github.com/Drovolon/Pulsar/releases/download/v1.0.0.0/Pulsar.zip",
+    "Changelog": "Add control bars for listening and broadcasting, enabled by default. Can be disabled or have opacity adjusted in the Config tab.\r\n\r\nMade \"off\" (instead of autoplay) the default for new installs. \r\n\r\nMade the default window size bigger. \r\n\r\nAdd support for syncing or being paired with multiple sync services simultaneously. Previously, the two sync services would fight each other.",
+    "DownloadLinkInstall": "https://github.com/Drovolon/Pulsar/releases/download/v1.1.0.0/Pulsar.zip",
+    "DownloadLinkUpdate": "https://github.com/Drovolon/Pulsar/releases/download/v1.1.0.0/Pulsar.zip",
     "TestingAssemblyVersion": "1.0.2.0",
     "TestingDalamudApiLevel": 15,
     "TestingChangelog": "Relocates control bar settings to Config tab. Adds a control bar 'Hide in Gpose' option, enabled by default.",
     "DownloadLinkTesting": "https://github.com/Drovolon/Pulsar/releases/download/v1.0.2.0/Pulsar.zip",
     "RepoUrl": "https://github.com/Drovolon/Pulsar",
     "DownloadCount": 0,
-    "LastUpdate": 1796288802
+    "LastUpdate": 1796360425
   }
 ]
